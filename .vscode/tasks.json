@@ -1,0 +1,31 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Build nRF52840 dongle UF2",
+      "type": "process",
+      "command": "${workspaceFolder}\\.venv315\\Scripts\\west.exe",
+      "args": [
+        "build",
+        "-b",
+        "nrf52840_mdk_usb_dongle/nrf52840",
+        "-d",
+        "${workspaceFolder}\\build",
+        "${workspaceFolder}"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}\\.zephyr-env",
+        "env": {
+          "PATH": "${workspaceFolder}\\.venv315\\Scripts;C:\\Program Files\\7-Zip;${env:PATH}",
+          "ZEPHYR_SDK_INSTALL_DIR": "${workspaceFolder}\\.zephyr-env\\sdk"
+        }
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": ["$gcc"]
+    }
+  ]
+}
+
