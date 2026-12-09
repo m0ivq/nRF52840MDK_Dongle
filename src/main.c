@@ -4,9 +4,14 @@
 #include <string.h>
 
 #include <sample_usbd.h>
+#include <cmsis_core.h>
+#include <hal/nrf_power.h>
+#include <zephyr/authentication/fido2/fido2.h>
+#include <zephyr/authentication/fido2/fido2_up.h>
 #include <zephyr/device.h>
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 #include <zephyr/usb/class/usbd_hid.h>
 #include <zephyr/usb/usbd.h>
 
@@ -17,6 +22,7 @@
 #define DEBOUNCE_MS 25
 #define ARM_HOLD_MS 1000
 #define ARM_WINDOW_MS 1200000
+#define KEYBOARD_BOOT_MARKER 0xA5
 #define KEY_TAB 0x2b
 #define KEY_ENTER 0x28
 #define LEFT_SHIFT 0x02
@@ -29,14 +35,46 @@ static const uint8_t report_desc[] = HID_KEYBOARD_REPORT_DESC();
 UDC_STATIC_BUF_DEFINE(report, 8);
 static volatile bool hid_ready;
 static volatile bool armed;
+static bool keyboard_mode;
 static bool leds_ready;
+static K_SEM_DEFINE(user_presence, 0, 1);
+static atomic_t user_presence_cancelled;
+
+int fido2_up_wait(void)
+{
+    int rc = k_sem_take(&user_presence, K_MSEC(CONFIG_FIDO2_UP_TIMEOUT_MS));
+    if (atomic_get(&user_presence_cancelled) != 0) {
+        return -ECANCELED;
+    }
+    return rc == 0 ? 0 : -ETIMEDOUT;
+}
+
+void fido2_up_reset(void)
+{
+    atomic_clear(&user_presence_cancelled);
+    k_sem_reset(&user_presence);
+}
+
+void fido2_up_cancel(void)
+{
+    atomic_set(&user_presence_cancelled, 1);
+    k_sem_give(&user_presence);
+}
+
+static void switch_mode(bool to_keyboard)
+{
+    /* GPREGRET2 survives a software reset. Clear it at the next boot so
+     * unplugging or an unexpected reset always returns to FIDO mode. */
+    NRF_POWER->GPREGRET2 = to_keyboard ? KEYBOARD_BOOT_MARKER : 0;
+    NVIC_SystemReset();
+}
 
 static void update_status_leds(void)
 {
     if (leds_ready) {
         gpio_pin_set_dt(&led_red, 0);
         gpio_pin_set_dt(&led_green, 0);
-        gpio_pin_set_dt(&led_blue, hid_ready && armed ? 1 : 0);
+        gpio_pin_set_dt(&led_blue, keyboard_mode && hid_ready && armed ? 1 : 0);
     }
 }
 
@@ -286,6 +324,9 @@ static void send_double_tap(const struct device *hid)
 
 int main(void)
 {
+    keyboard_mode = NRF_POWER->GPREGRET2 == KEYBOARD_BOOT_MARKER;
+    NRF_POWER->GPREGRET2 = 0;
+
     if (gpio_is_ready_dt(&led_red) && gpio_is_ready_dt(&led_green) &&
         gpio_is_ready_dt(&led_blue) &&
         gpio_pin_configure_dt(&led_red, GPIO_OUTPUT_INACTIVE) == 0 &&
@@ -294,15 +335,25 @@ int main(void)
         leds_ready = true;
     }
 
-    const struct device *hid = DEVICE_DT_GET_ONE(zephyr_hid_device);
+    const struct device *hid = DEVICE_DT_GET(DT_NODELABEL(hid_dev_0));
     if (!device_is_ready(hid)) {
         failure_blink(1);
     }
-    if (hid_device_register(hid, report_desc, sizeof(report_desc), &hid_ops) != 0) {
+    if (keyboard_mode) {
+        if (hid_device_register(hid, report_desc, sizeof(report_desc), &hid_ops) != 0) {
+            failure_blink(2);
+        }
+    } else if (fido2_init() != 0) {
         failure_blink(2);
     }
-    struct usbd_context *usb = sample_usbd_init_device(usb_message);
+    struct usbd_context *usb = sample_usbd_setup_device(usb_message);
     if (usb == NULL) {
+        failure_blink(3);
+    }
+    /* Distinct PIDs prevent hosts from reusing the other mode's cached HID
+     * descriptor after a software reboot. */
+    if (usbd_device_set_pid(usb, keyboard_mode ? 0x0007 : 0x0012) != 0 ||
+        usbd_init(usb) != 0) {
         failure_blink(3);
     }
 
@@ -315,14 +366,21 @@ int main(void)
     if (!gpio_is_ready_dt(&button) || gpio_pin_configure_dt(&button, GPIO_INPUT) != 0) {
         failure_blink(5);
     }
+    if (!keyboard_mode && fido2_start() != 0) {
+        failure_blink(6);
+    }
 
-    bool stable_pressed = false;
-    bool raw_pressed = false;
+    /* The switch hold may still be down after the software reboot. Require a
+     * release before accepting another hold, so one press cannot switch twice. */
+    bool stable_pressed = gpio_pin_get_dt(&button) > 0;
+    bool raw_pressed = stable_pressed;
     int64_t changed_at = k_uptime_get();
     int64_t first_release = -1;
     int64_t pressed_at = -1;
-    int64_t armed_at = -1;
-    bool hold_handled = false;
+    int64_t armed_at = keyboard_mode ? k_uptime_get() : -1;
+    bool hold_handled = stable_pressed;
+    armed = keyboard_mode;
+    update_status_leds();
     while (true) {
         int value = gpio_pin_get_dt(&button);
         int64_t now = k_uptime_get();
@@ -331,11 +389,9 @@ int main(void)
             continue;
         }
         bool pressed = value != 0;
-        if (armed && armed_at >= 0 && now - armed_at >= ARM_WINDOW_MS) {
-            armed = false;
-            armed_at = -1;
-            first_release = -1;
-            update_status_leds();
+        if (keyboard_mode && armed && armed_at >= 0 &&
+            now - armed_at >= ARM_WINDOW_MS) {
+            switch_mode(false);
         }
         if (pressed != raw_pressed) {
             raw_pressed = pressed;
@@ -346,6 +402,13 @@ int main(void)
             if (pressed) {
                 pressed_at = now;
                 hold_handled = false;
+            } else if (!keyboard_mode) {
+                if (!hold_handled && pressed_at >= 0 &&
+                    now - pressed_at < ARM_HOLD_MS &&
+                    fido2_get_state() == FIDO2_RUNTIME_STATE_WAITING_USER_PRESENCE) {
+                    k_sem_give(&user_presence);
+                }
+                pressed_at = -1;
             } else if (hold_handled || !armed) {
                 first_release = -1;
                 pressed_at = -1;
@@ -366,14 +429,21 @@ int main(void)
             now - pressed_at >= ARM_HOLD_MS) {
             hold_handled = true;
             first_release = -1;
-            armed = true;
-            armed_at = now;
-            update_status_leds();
+            if (!keyboard_mode) {
+                switch_mode(true);
+            } else {
+                switch_mode(false);
+            }
         }
         if (first_release >= 0 && now - first_release > DOUBLE_PRESS_MS &&
             !raw_pressed && !stable_pressed) {
             first_release = -1;
             send_single_tap(hid);
+        }
+        if (!keyboard_mode && leds_ready) {
+            bool waiting = fido2_get_state() ==
+                           FIDO2_RUNTIME_STATE_WAITING_USER_PRESENCE;
+            gpio_pin_set_dt(&led_green, waiting && (now / 150) % 2 == 0);
         }
         k_msleep(5);
     }
