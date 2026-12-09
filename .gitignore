@@ -1,0 +1,7 @@
+build/
+.cache/
+credentials.h
+.venv/
+.venv315/
+.zephyr-env/
+
