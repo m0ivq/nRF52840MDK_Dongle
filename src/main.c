@@ -404,6 +404,7 @@ int main(void)
     int64_t pressed_at = -1;
     int64_t armed_at = keyboard_mode ? k_uptime_get() : -1;
     bool hold_handled = stable_pressed;
+    bool mode_switch_pending = false;
     armed = keyboard_mode;
     update_status_leds();
     while (true) {
@@ -427,6 +428,10 @@ int main(void)
             if (pressed) {
                 pressed_at = now;
                 hold_handled = false;
+            } else if (mode_switch_pending) {
+                /* Let the bootloader see the button released after reset. */
+                k_msleep(50);
+                switch_mode(!keyboard_mode);
             } else if (!keyboard_mode) {
                 if (!hold_handled && pressed_at >= 0 &&
                     now - pressed_at < ARM_HOLD_MS &&
@@ -454,10 +459,10 @@ int main(void)
             now - pressed_at >= ARM_HOLD_MS) {
             hold_handled = true;
             first_release = -1;
-            if (!keyboard_mode) {
-                switch_mode(true);
-            } else {
-                switch_mode(false);
+            mode_switch_pending = true;
+            if (leds_ready) {
+                gpio_pin_set_dt(&led_blue, keyboard_mode ? 0 : 1);
+                gpio_pin_set_dt(&led_green, keyboard_mode ? 1 : 0);
             }
         }
         if (first_release >= 0 && now - first_release > DOUBLE_PRESS_MS &&
@@ -465,7 +470,7 @@ int main(void)
             first_release = -1;
             send_single_tap(hid);
         }
-        if (!keyboard_mode && leds_ready) {
+        if (!keyboard_mode && leds_ready && !mode_switch_pending) {
             bool waiting = fido2_get_state() ==
                            FIDO2_RUNTIME_STATE_WAITING_USER_PRESENCE;
             gpio_pin_set_dt(&led_green, waiting && (now / 150) % 2 == 0);
