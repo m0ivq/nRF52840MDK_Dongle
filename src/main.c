@@ -100,6 +100,28 @@ static void failure_blink(unsigned int count)
     }
 }
 
+/* A FIDO initialization failure may return a PSA status rather than errno.
+ * Show its absolute decimal value as blue hundreds, green tens, red units. */
+static void failure_code(int error)
+{
+    unsigned int code = error < 0 ? (unsigned int)(-(int64_t)error) : (unsigned int)error;
+    unsigned int digits[] = { (code / 100) % 10, (code / 10) % 10, code % 10 };
+    const struct gpio_dt_spec *leds[] = { &led_blue, &led_green, &led_red };
+
+    while (true) {
+        for (unsigned int color = 0; color < 3; color++) {
+            for (unsigned int i = 0; i < digits[color]; i++) {
+                gpio_pin_set_dt(leds[color], 1);
+                k_msleep(180);
+                gpio_pin_set_dt(leds[color], 0);
+                k_msleep(180);
+            }
+            k_msleep(500);
+        }
+        k_msleep(1000);
+    }
+}
+
 static void interface_ready(const struct device *dev, bool ready)
 {
     ARG_UNUSED(dev);
@@ -343,8 +365,11 @@ int main(void)
         if (hid_device_register(hid, report_desc, sizeof(report_desc), &hid_ops) != 0) {
             failure_blink(2);
         }
-    } else if (fido2_init() != 0) {
-        failure_blink(2);
+    } else {
+        int rc = fido2_init();
+        if (rc != 0) {
+            failure_code(rc);
+        }
     }
     struct usbd_context *usb = sample_usbd_setup_device(usb_message);
     if (usb == NULL) {
