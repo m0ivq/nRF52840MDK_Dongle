@@ -416,7 +416,8 @@ int main(void)
         }
         bool pressed = value != 0;
         if (keyboard_mode && armed && armed_at >= 0 &&
-            now - armed_at >= ARM_WINDOW_MS) {
+            now - armed_at >= ARM_WINDOW_MS &&
+            !pressed && !raw_pressed && !stable_pressed && !mode_switch_pending) {
             switch_mode(false);
         }
         if (pressed != raw_pressed) {
@@ -428,6 +429,9 @@ int main(void)
             if (pressed) {
                 pressed_at = now;
                 hold_handled = false;
+                if (keyboard_mode) {
+                    armed_at = now;
+                }
             } else if (mode_switch_pending) {
                 /* Let the bootloader see the button released after reset. */
                 k_msleep(50);
