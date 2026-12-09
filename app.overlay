@@ -1,0 +1,20 @@
+/ {
+    hid_dev_0: hid_dev_0 {
+        compatible = "zephyr,hid-device";
+        label = "HID0";
+        protocol-code = "keyboard";
+        in-report-size = <64>;
+        in-polling-period-us = <1000>;
+    };
+};
+
+/* The stock board file enables P0.18 as nRESET. Keep it as a GPIO button. */
+&uicr {
+    /delete-property/ gpio-as-nreset;
+};
+
+/* The board supplies a CDC serial console; this application only needs HID. */
+&board_cdc_acm_uart {
+    status = "disabled";
+};
+
