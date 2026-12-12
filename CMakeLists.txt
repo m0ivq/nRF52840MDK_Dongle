@@ -5,3 +5,10 @@ project(double_press_credentials)
 include(${ZEPHYR_BASE}/samples/subsys/usb/common/common.cmake)
 target_sources(app PRIVATE src/main.c)
 
+# Keep firmware updates away from the flash partition holding FIDO keys.
+add_custom_target(verify_fido_storage ALL
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_uf2_storage.py
+          ${CMAKE_BINARY_DIR}/zephyr/zephyr.uf2
+  DEPENDS zephyr_final
+  VERBATIM)
+
